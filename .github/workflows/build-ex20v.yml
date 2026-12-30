@@ -39,4 +39,119 @@ jobs:
             echo "UYARI: EX20v DTS dosyası bulunamadı."
           fi
 
-      - name: Update
+      - name: Update and install feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Generate .config (Full packages + Kmod skip protection)
+        working-directory: openwrt
+        run: |
+          cat << 'EOF' > .config
+          CONFIG_TARGET_econet=y
+          CONFIG_TARGET_econet_en7528=y
+          CONFIG_TARGET_econet_en7528_DEVICE_tplink_ex20v-v2=y
+
+          # --- 1. Zorunlu Ağ, Sanal Arayüz (macvlan), VLAN ve Tünel kmod'ları ---
+          CONFIG_PACKAGE_kmod-macvlan=y
+          CONFIG_PACKAGE_kmod-veth=y
+          CONFIG_PACKAGE_kmod-dummy=y
+          CONFIG_PACKAGE_kmod-bridge=y
+          CONFIG_PACKAGE_kmod-8021q=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-wireguard=y
+          CONFIG_PACKAGE_kmod-ipt-nat=y
+          CONFIG_PACKAGE_kmod-nf-nathelper=y
+          CONFIG_PACKAGE_ip-full=y
+
+          # --- 2. VPN, Mesh ve DDNS ---
+          CONFIG_PACKAGE_zerotier=y
+          CONFIG_PACKAGE_luci-app-zerotier=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
+          CONFIG_PACKAGE_ddns-scripts=y
+          CONFIG_PACKAGE_luci-app-ddns=y
+
+          # --- 3. USB Depolama, Dosya Sistemleri ve Paylaşım ---
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-vfat=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_block-mount=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          CONFIG_PACKAGE_vsftpd=y
+          CONFIG_PACKAGE_samba4-server=y
+          CONFIG_PACKAGE_luci-app-samba4=y
+
+          # --- 4. Wi-Fi (WPS), SSH ve Yardımcı Araçlar ---
+          CONFIG_PACKAGE_wpad-mbedtls=y
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_wget-ssl=y
+          CONFIG_PACKAGE_ca-bundle=y
+          CONFIG_PACKAGE_tcpdump=y
+
+          # --- 5. LuCI Web Arayüzü ve Türkçe Dil Paketleri ---
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl=y
+          CONFIG_PACKAGE_luci-i18n-base-tr=y
+          CONFIG_PACKAGE_luci-i18n-firewall-tr=y
+          CONFIG_PACKAGE_luci-i18n-ddns-tr=y
+          CONFIG_PACKAGE_luci-i18n-samba4-tr=y
+          EOF
+
+          # Uyumsuz/opsiyonel kmod'ları =m olarak ekle (IGNORE_ERRORS=m ile derlemeyi kırmadan atlanır)
+          OPTIONAL_KMODS=(
+            "kmod-dsa"
+            "kmod-swconfig"
+            "kmod-switch-rtl8366"
+            "kmod-macsec"
+            "kmod-vxlan"
+            "kmod-gre"
+            "kmod-ip6-tunnel"
+          )
+
+          for pkg in "${OPTIONAL_KMODS[@]}"; do
+            if grep -q "CONFIG_PACKAGE_${pkg}" .config 2>/dev/null || ./scripts/feeds search -p "${pkg}" | grep -q "${pkg}"; then
+              echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+            else
+              echo "ATLANDI (desteklenmiyor/bulunamadı): ${pkg}"
+            fi
+          done
+
+          make defconfig
+
+          # Kritik modüllerin .config içinde kaldığını doğrula
+          grep -E "CONFIG_PACKAGE_kmod-macvlan=y|CONFIG_PACKAGE_kmod-tun=y" .config
+
+      - name: Download source packages
+        working-directory: openwrt
+        run: |
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile OpenWrt
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) IGNORE_ERRORS=m V=s
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-ex20v-v2-emreyavuzalp-firmware
+          path: |
+            openwrt/bin/targets/econet/en7528/*.bin
+            openwrt/bin/targets/econet/en7528/sha256sums
+
+      - name: Upload local .apk packages artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openwrt-ex20v-v2-emreyavuzalp-packages
+          path: |
+            openwrt/bin/targets/econet/en7528/packages/
