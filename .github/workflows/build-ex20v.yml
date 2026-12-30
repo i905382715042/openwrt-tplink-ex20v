@@ -1,4 +1,4 @@
-name: Build OpenWrt EX20v v2 (EmreYavuzalp - Full)
+name: Build OpenWrt EX20v v2 (EmreYavuzalp - Full + WiFi)
 
 on:
   workflow_dispatch:
@@ -45,7 +45,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Generate .config (Full packages + Kmod skip protection)
+      - name: Generate .config (Full packages + WiFi + Kmod skip protection)
         working-directory: openwrt
         run: |
           cat << 'EOF' > .config
@@ -65,7 +65,18 @@ jobs:
           CONFIG_PACKAGE_kmod-nf-nathelper=y
           CONFIG_PACKAGE_ip-full=y
 
-          # --- 2. VPN, Mesh ve DDNS ---
+          # --- 2. Wi-Fi Çekirdek Alt Sistemi, MediaTek Sürücüleri ve Araçları ---
+          CONFIG_PACKAGE_kmod-cfg80211=y
+          CONFIG_PACKAGE_kmod-mac80211=y
+          CONFIG_PACKAGE_kmod-mt76-core=y
+          CONFIG_PACKAGE_kmod-mt7915e=y
+          CONFIG_PACKAGE_kmod-mt7915-firmware=y
+          CONFIG_PACKAGE_kmod-mt7916-firmware=y
+          CONFIG_PACKAGE_wpad-mbedtls=y
+          CONFIG_PACKAGE_iw=y
+          CONFIG_PACKAGE_iwinfo=y
+
+          # --- 3. VPN, Mesh ve DDNS ---
           CONFIG_PACKAGE_zerotier=y
           CONFIG_PACKAGE_luci-app-zerotier=y
           CONFIG_PACKAGE_wireguard-tools=y
@@ -73,7 +84,7 @@ jobs:
           CONFIG_PACKAGE_ddns-scripts=y
           CONFIG_PACKAGE_luci-app-ddns=y
 
-          # --- 3. USB Depolama, Dosya Sistemleri ve Paylaşım ---
+          # --- 4. USB Depolama, Dosya Sistemleri ve Paylaşım ---
           CONFIG_PACKAGE_kmod-usb-storage=y
           CONFIG_PACKAGE_kmod-usb-storage-uas=y
           CONFIG_PACKAGE_kmod-fs-ext4=y
@@ -86,8 +97,7 @@ jobs:
           CONFIG_PACKAGE_samba4-server=y
           CONFIG_PACKAGE_luci-app-samba4=y
 
-          # --- 4. Wi-Fi (WPS), SSH ve Yardımcı Araçlar ---
-          CONFIG_PACKAGE_wpad-mbedtls=y
+          # --- 5. SSH ve Sistem Araçları ---
           CONFIG_PACKAGE_openssh-sftp-server=y
           CONFIG_PACKAGE_htop=y
           CONFIG_PACKAGE_nano=y
@@ -96,7 +106,7 @@ jobs:
           CONFIG_PACKAGE_ca-bundle=y
           CONFIG_PACKAGE_tcpdump=y
 
-          # --- 5. LuCI Web Arayüzü ve Türkçe Dil Paketleri ---
+          # --- 6. LuCI Web Arayüzü ve Türkçe Dil Paketleri ---
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-ssl=y
           CONFIG_PACKAGE_luci-i18n-base-tr=y
@@ -105,8 +115,11 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-samba4-tr=y
           EOF
 
-          # Uyumsuz/opsiyonel kmod'ları =m olarak ekle (IGNORE_ERRORS=m ile derlemeyi kırmadan atlanır)
+          # Uyumsuz/opsiyonel kmod ve alternatif Wi-Fi sürücülerini =m olarak ekle (derlemeyi kırmadan atlanır)
           OPTIONAL_KMODS=(
+            "kmod-mt7615e"
+            "kmod-mt7603e"
+            "kmod-mt76x2e"
             "kmod-dsa"
             "kmod-swconfig"
             "kmod-switch-rtl8366"
@@ -127,7 +140,7 @@ jobs:
           make defconfig
 
           # Kritik modüllerin .config içinde kaldığını doğrula
-          grep -E "CONFIG_PACKAGE_kmod-macvlan=y|CONFIG_PACKAGE_kmod-tun=y" .config
+          grep -E "CONFIG_PACKAGE_kmod-macvlan=y|CONFIG_PACKAGE_kmod-tun=y|CONFIG_PACKAGE_kmod-mt7915e=y|CONFIG_PACKAGE_iw=y" .config
 
       - name: Download source packages
         working-directory: openwrt
