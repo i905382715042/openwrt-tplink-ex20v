@@ -1,150 +1,157 @@
-
-name: EX20v Custom Firmware
+name: Build OpenWrt EX20v v2 (EmreYavuzalp - Full)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/build-ex20v.yml'
-      - 'target/linux/econet/**'
-
-permissions:
-  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang flex bison g++ gawk \
-            gcc-multilib g++-multilib gettext git \
-            libncurses-dev libssl-dev python3 python3-setuptools \
-            rsync unzip zlib1g-dev file wget curl \
-            libelf-dev ecj fastjar java-propose-classpath
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3-distutils python3-setuptools python3-dev rsync swig unzip \
+            zlib1g-dev file wget curl patch
+
+      - name: Clone EmreYavuzalp/openwrt-tplink-ex20v
+        run: |
+          git clone --depth 1 https://github.com/EmreYavuzalp/openwrt-tplink-ex20v.git openwrt
+
+      - name: Check EX20v v2 DTS & GPIO 6/7 (Info)
+        working-directory: openwrt
+        run: |
+          DTS_FILE=$(find target/linux/econet -name "*ex20v*.dts" 2>/dev/null | head -n 1)
+          if [ -n "$DTS_FILE" ]; then
+            echo "Bulunan DTS: $DTS_FILE"
+            grep -n -C 2 -E "GPIO_ACTIVE_LOW|gpios = .* (6|7) " "$DTS_FILE" || true
+          else
+            echo "UYARI: EX20v DTS dosyası bulunamadı."
+          fi
 
       - name: Update and install feeds
+        working-directory: openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add EX20v Wi-Fi and WPS buttons
+      - name: Generate .config (Full packages + Kmod skip protection)
+        working-directory: openwrt
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("target/linux/econet/dts/en7528_tplink_ex20v.dts")
-          s = p.read_text()
-
-          old = """\t\tkey-reset {
-          \t\t\tlabel = "reset";
-          \t\t\tgpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
-          \t\t\tlinux,code = <KEY_RESTART>;
-          \t\t};
-          """
-
-          new = """\t\tkey-reset {
-          \t\t\tlabel = "reset";
-          \t\t\tgpios = <&gpio0 22 GPIO_ACTIVE_LOW>;
-          \t\t\tlinux,code = <KEY_RESTART>;
-          \t\t};
-          \t\tkey-wifi {
-          \t\t\tlabel = "wifi";
-          \t\t\tgpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
-          \t\t\tlinux,code = <KEY_RFKILL>;
-          \t\t};
-          \t\tkey-wps {
-          \t\t\tlabel = "wps";
-          \t\t\tgpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
-          \t\t\tlinux,code = <KEY_WPS_BUTTON>;
-          \t\t};
-          """
-
-          if old not in s:
-              raise SystemExit("DTS button block not found; refusing unsafe patch")
-
-          p.write_text(s.replace(old, new, 1))
-          print("Wi-Fi and WPS buttons added.")
-          PY
-
-      - name: Enable Wi-Fi on first boot
-        run: |
-          mkdir -p files/etc/uci-defaults
-          cat > files/etc/uci-defaults/99-ex20v-wifi-enable <<'EOF'
-          #!/bin/sh
-          for section in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
-              uci set wireless.$section.disabled='0'
-          done
-          uci commit wireless
-          exit 0
-          EOF
-          chmod 755 files/etc/uci-defaults/99-ex20v-wifi-enable
-
-      - name: Configure firmware
-        run: |
-          cat > .config <<'EOF'
+          cat << 'EOF' > .config
           CONFIG_TARGET_econet=y
           CONFIG_TARGET_econet_en7528=y
-          CONFIG_TARGET_DEVICE_econet_en7528_DEVICE_tplink_ex20v=y
+          CONFIG_TARGET_econet_en7528_DEVICE_tplink_ex20v-v2=y
 
-          CONFIG_PACKAGE_luci=y
-          CONFIG_LUCI_LANG_tr=y
-          CONFIG_PACKAGE_luci-i18n-base-tr=y
-
+          # --- 1. Zorunlu Ağ, Sanal Arayüz (macvlan), VLAN ve Tünel kmod'ları ---
+          CONFIG_PACKAGE_kmod-macvlan=y
+          CONFIG_PACKAGE_kmod-veth=y
+          CONFIG_PACKAGE_kmod-dummy=y
+          CONFIG_PACKAGE_kmod-bridge=y
+          CONFIG_PACKAGE_kmod-8021q=y
           CONFIG_PACKAGE_kmod-tun=y
           CONFIG_PACKAGE_kmod-wireguard=y
-          CONFIG_PACKAGE_wireguard-tools=y
-          CONFIG_PACKAGE_luci-proto-wireguard=y
-          CONFIG_PACKAGE_luci-app-wireguard=y
+          CONFIG_PACKAGE_kmod-ipt-nat=y
+          CONFIG_PACKAGE_kmod-nf-nathelper=y
+          CONFIG_PACKAGE_ip-full=y
 
+          # --- 2. VPN, Mesh ve DDNS ---
           CONFIG_PACKAGE_zerotier=y
           CONFIG_PACKAGE_luci-app-zerotier=y
-          CONFIG_PACKAGE_netbird=y
-
-          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
           CONFIG_PACKAGE_ddns-scripts=y
+          CONFIG_PACKAGE_luci-app-ddns=y
 
-          CONFIG_PACKAGE_luci-app-samba4=y
-          CONFIG_PACKAGE_samba4-server=y
-
-          CONFIG_PACKAGE_vsftpd=y
-
+          # --- 3. USB Depolama, Dosya Sistemleri ve Paylaşım ---
           CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
           CONFIG_PACKAGE_kmod-fs-ext4=y
           CONFIG_PACKAGE_kmod-fs-vfat=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
           CONFIG_PACKAGE_kmod-fs-ntfs3=y
           CONFIG_PACKAGE_block-mount=y
-          CONFIG_PACKAGE_usbutils=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          CONFIG_PACKAGE_vsftpd=y
+          CONFIG_PACKAGE_samba4-server=y
+          CONFIG_PACKAGE_luci-app-samba4=y
 
+          # --- 4. Wi-Fi (WPS), SSH ve Yardımcı Araçlar ---
           CONFIG_PACKAGE_wpad-mbedtls=y
-          # CONFIG_PACKAGE_wpad-basic-mbedtls is not set
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_wget-ssl=y
+          CONFIG_PACKAGE_ca-bundle=y
+          CONFIG_PACKAGE_tcpdump=y
+
+          # --- 5. LuCI Web Arayüzü ve Türkçe Dil Paketleri ---
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl=y
+          CONFIG_PACKAGE_luci-i18n-base-tr=y
+          CONFIG_PACKAGE_luci-i18n-firewall-tr=y
+          CONFIG_PACKAGE_luci-i18n-ddns-tr=y
+          CONFIG_PACKAGE_luci-i18n-samba4-tr=y
           EOF
+
+          # Uyumsuz/opsiyonel kmod'ları =m olarak ekle (IGNORE_ERRORS=m ile derlemeyi kırmadan atlanır)
+          OPTIONAL_KMODS=(
+            "kmod-dsa"
+            "kmod-swconfig"
+            "kmod-switch-rtl8366"
+            "kmod-macsec"
+            "kmod-vxlan"
+            "kmod-gre"
+            "kmod-ip6-tunnel"
+          )
+
+          for pkg in "${OPTIONAL_KMODS[@]}"; do
+            if grep -q "CONFIG_PACKAGE_${pkg}" .config 2>/dev/null || ./scripts/feeds search -p "${pkg}" | grep -q "${pkg}"; then
+              echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+            else
+              echo "ATLANDI (desteklenmiyor/bulunamadı): ${pkg}"
+            fi
+          done
 
           make defconfig
 
-          grep -E 'CONFIG_TARGET_DEVICE_econet_en7528_DEVICE_tplink_ex20v=y|CONFIG_PACKAGE_(netbird|zerotier|kmod-tun|kmod-wireguard|luci-app-zerotier|luci-app-ddns|luci-app-samba4|vsftpd)=' .config
+          # Kritik modüllerin .config içinde kaldığını doğrula
+          grep -E "CONFIG_PACKAGE_kmod-macvlan=y|CONFIG_PACKAGE_kmod-tun=y" .config
 
-      - name: Download sources
-        run: make download -j8
+      - name: Download source packages
+        working-directory: openwrt
+        run: |
+          make download -j$(nproc)
+          find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile firmware
-        run: make -j$(nproc) V=s
+      - name: Compile OpenWrt
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) IGNORE_ERRORS=m V=s
 
-      - name: Upload firmware
+      - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: EX20v-custom-firmware
+          name: openwrt-ex20v-v2-emreyavuzalp-firmware
           path: |
-            bin/targets/econet/en7528/*sysupgrade.bin
-            bin/targets/econet/en7528/*factory.bin
-            bin/targets/econet/en7528/sha256sums
-          if-no-files-found: error
+            openwrt/bin/targets/econet/en7528/*.bin
+            openwrt/bin/targets/econet/en7528/sha256sums
+
+      - name: Upload local .apk packages artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openwrt-ex20v-v2-emreyavuzalp-packages
+          path: |
+            openwrt/bin/targets/econet/en7528/packages/
